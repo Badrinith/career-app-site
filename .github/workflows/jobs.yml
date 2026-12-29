@@ -1,0 +1,39 @@
+name: Daily job list
+on:
+  schedule:
+    - cron: '20 3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [jobs.py, requirements.txt, .github/workflows/jobs.yml]
+permissions:
+  contents: write
+  actions: write
+concurrency: jobs
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Build the list
+        run: |
+          git clone --quiet --depth 1 "https://github.com/$GH_REPO" site
+          python3 -m venv env
+          env/bin/pip install --quiet --only-binary :all: -r site/requirements.txt
+          env/bin/python site/jobs.py out
+      - name: Publish it
+        run: |
+          gh release view jobs > /dev/null 2>&1 || gh release create jobs --latest=false --title "Daily job list" --notes "Open roles for the career app, refreshed once a day. Made from the free Stapply jobs dataset (CC0 1.0, https://data.stapply.ai). Titles, employers, places, dates and links only."
+          gh release view jobs --json assets --jq '.assets[] | select(.name != "index.json") | .name' > before.txt
+          ls out/*.bin | xargs -n 40 gh release upload jobs --clobber
+          # The index goes last, so it never points at a file that is not there yet.
+          gh release upload jobs out/index.json --clobber
+          # The files of the run before stay for a day, for phones that still hold the old index.
+          kept=$(sed 's/.*-//' before.txt | sort -r | uniq | head -1)
+          grep -v -- "-${kept:-none}$" before.txt | xargs -r -n 1 gh release delete-asset jobs --yes || true
+      - name: Keep the daily run on
+        if: github.event_name == 'schedule'
+        run: gh api -X PUT "repos/$GH_REPO/actions/workflows/jobs.yml/enable" || true
